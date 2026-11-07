@@ -16,6 +16,8 @@
             haskellPackages.haskell-language-server
             haskellPackages.ghc
             zlib
+            llvmPackages_19.llvm
+            llvmPackages_19.clang
         ];
 
         LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [pkgs.zlib];

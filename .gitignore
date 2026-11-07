@@ -4,6 +4,7 @@
 *.o
 cool-lexer
 *.hi
+*.ll
 <<<<<<< HEAD
 dist-newstyle*
 =======

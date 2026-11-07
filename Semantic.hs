@@ -2,7 +2,13 @@ module Semantic
 (ClassEnv(..),
  MethodEnv(..),
  AttrEnv(..),
- ObjectEnv(..))
+ ObjectEnv(..),
+ MethodSig(..),
+ TypeInfo,
+ findMethodWithOwner,
+ findMethod,
+ semanticAnalysis,
+ getExprType)
 where
 
 import qualified Data.Map as Map
@@ -19,6 +25,7 @@ import Text.Megaparsec hiding (State)
 type ClassName = String
 type IDName = String
 type TypeName = String
+type TypeInfo = (Posicao,String)
 
 -- no ambiente de uma classe, mapeamos uma classe ao seu pai
 type ClassEnv = Map.Map ClassName ClassName
@@ -114,16 +121,51 @@ buildEnvs classes = (finalClassEnv, finalMethodEnv)
 
         addMethod env (Attribute _ _ _ _) = env
                 
-        
+
+getExprType :: Expr TypeInfo -> String
+getExprType expr = snd (getExprInfo expr)
+    where
+        getExprInfo (ConstInt info _) = info
+        getExprInfo (ConstStr info _) = info
+        getExprInfo (BoolConst info _) = info
+        getExprInfo (ConstId info _) = info
+        getExprInfo (Neg info _) = info
+        getExprInfo (Complement info _) = info
+        getExprInfo (New info _) = info
+        getExprInfo (IsVoid info _) = info
+        getExprInfo (Block info _) = info
+        getExprInfo (Assign info _ _) = info
+        getExprInfo (Let info _ _) = info
+        getExprInfo (Case info _ _) = info
+        getExprInfo (Add info _ _) = info
+        getExprInfo (Sub info _ _) = info
+        getExprInfo (Mult info _ _) = info
+        getExprInfo (Div info _ _) = info
+        getExprInfo (Lt info _ _) = info
+        getExprInfo (Le info _ _) = info
+        getExprInfo (Eq info _ _) = info
+        getExprInfo (If info _ _ _) = info
+        getExprInfo (While info _ _) = info
+        getExprInfo (MethodCall info _ _ _) = info
+        getExprInfo (MethodCallAt info _ _ _ _ ) = info
+
+-- | Parent class as recorded in the class environment. The root @Object@
+-- maps to @""@; everything else defaults to @Object@.
+parentClass :: ClassEnv -> ClassName -> ClassName
+parentClass cEnv c = fromMaybe "Object" (Map.lookup c cEnv)
+
+-- | Method lookup through the inheritance chain. Returns the signature plus
+-- the most-derived class that actually declares the method.
+findMethodWithOwner :: ClassEnv -> MethodEnv -> ClassName -> IDName -> Maybe (ClassName, MethodSig)
+findMethodWithOwner cEnv mEnv className methodName = go className
+  where
+    go c
+        | null c = Nothing
+        | Just sig <- Map.lookup methodName =<< Map.lookup c mEnv = Just (c, sig)
+        | otherwise = go (parentClass cEnv c)
+
 findMethod :: ClassEnv -> MethodEnv -> ClassName -> IDName -> Maybe MethodSig
-findMethod cEnv mEnv className methodName = 
-    (Map.lookup className mEnv >>= Map.lookup methodName)
-    <|>
-    (case Map.lookup className cEnv of
-        Just "Object" -> Nothing
-        Just parentName -> findMethod cEnv mEnv parentName methodName
-        Nothing -> Nothing
-        )
+findMethod cEnv mEnv className methodName = snd <$> findMethodWithOwner cEnv mEnv className methodName
 
     
 validateHierarchy :: ClassEnv -> [String]
@@ -230,43 +272,51 @@ validateMainMethod mEnv =
                         then []
                         else ["Erro: o método main não deve ter parâmetros"]
 
-checkMath :: Posicao -> String -> Expr Posicao -> Expr Posicao -> TypeCheck String
+checkMath :: Posicao -> String -> Expr Posicao -> Expr Posicao -> TypeCheck (Expr TypeInfo)
 checkMath pos operator e1 e2 = do
-    t1 <- typecheckExpr e1
-    t2 <- typecheckExpr e2
+    typedE1 <- typecheckExpr e1
+    typedE2 <- typecheckExpr e2
+
+    let t1 = getExprType typedE1
+    let t2 = getExprType typedE2
+
     if t1 /= "Int" || t2 /= "Int"
         then do 
             reportErrors $ "Linha " ++ show (line pos) ++ ": ambos operandos do " ++ operator ++ " devem ser do tipo Int, mas eram do tipo " ++ t1 ++ " e " ++ t2
-            return "Int"
+            return (Add (pos,"Int") typedE1 typedE2)
 
-        else return "Int"
+        else return (Add (pos,"Int") typedE1 typedE2)
 
-checkComparison :: Posicao -> String -> Expr Posicao -> Expr Posicao -> TypeCheck String
-checkComparison pos operator e1 e2 = do
-    t1 <- typecheckExpr e1
-    t2 <- typecheckExpr e2
+checkComparison :: Posicao -> (TypeInfo -> Expr TypeInfo -> Expr TypeInfo -> Expr TypeInfo) -> Expr Posicao -> Expr Posicao -> TypeCheck (Expr TypeInfo) 
+checkComparison pos constructor e1 e2 = do
+    typedE1 <- typecheckExpr e1
+    typedE2 <- typecheckExpr e2
+
+    let t1 = getExprType typedE1
+    let t2 = getExprType typedE2
+
     if t1 /= "Int" || t2 /= "Int"
         then do 
-            reportErrors $ "Linha " ++ show (line pos) ++ ": ambos operandos do " ++ operator ++ " devem ser do tipo Int, mas eram do tipo " ++ t1 ++ " e " ++ t2
-            return "Bool"
+            reportErrors $ "Linha " ++ show (line pos) ++ ": Erro de comparação: " ++ t1 ++ " e " ++ t2
+            return (constructor (pos, "Bool") typedE1 typedE2)
 
-        else return "Bool"
+        else return (constructor (pos, "Bool") typedE1 typedE2)
 
-typecheckExpr :: Expr Posicao -> TypeCheck String
-typecheckExpr (ConstInt _ _ ) = return "Int"
-typecheckExpr (ConstStr _ _)  = return "String"
-typecheckExpr (BoolConst _ _) = return "Bool"
+typecheckExpr :: Expr Posicao -> TypeCheck (Expr TypeInfo)
+typecheckExpr (ConstInt pos val ) = return (ConstInt (pos, "Int") val)
+typecheckExpr (ConstStr pos str)  = return (ConstStr (pos, "String") str)
+typecheckExpr (BoolConst pos val) = return (BoolConst (pos, "Bool") val)
 
 typecheckExpr (ConstId pos varName) = do
     if varName == "self"
-        then return "SELF_TYPE"
+        then return (ConstId(pos,"SELF_TYPE") varName)
         else do
             env <- asks objectEnv
             case Map.lookup varName env of
-                Just t -> return t
+                Just t -> return (ConstId(pos,t) varName)
                 Nothing -> do
                     reportErrors $ "Linha " ++ show (line pos) ++ ": identificador desconhecido " ++ varName
-                    return "Object"
+                    return (ConstId(pos,"Object") varName)
 
 typecheckExpr (Assign pos varName expr) = do
     env <- ask
@@ -275,16 +325,20 @@ typecheckExpr (Assign pos varName expr) = do
     if Map.notMember varName (objectEnv env)
         then reportErrors $ "Linha " ++ show (line pos) ++ ": variável desconhecida " ++ varName
         else return ()
-    exprType <- typecheckExpr expr
+    typedExpr <- typecheckExpr expr
+    let exprType = getExprType typedExpr
     isValid <- assertSubtype exprType declaredType
 
     if not isValid
         then reportErrors $ "Linha " ++ show (line pos) ++ ": Erro de tipo - Não é possível atribuir " ++ exprType ++ " para uma variável do tipo " ++ declaredType
         else return()
-    return exprType
+    return (Assign (pos, exprType) varName typedExpr)
 
 typecheckExpr (MethodCall pos caller methodName args) = do
-    callerType <- typecheckExpr caller
+    typedCaller<- typecheckExpr caller
+    typedArgs <- mapM typecheckExpr args
+    let callerType = getExprType typedCaller
+    let argTypes = map getExprType typedArgs
     env <- ask
 
     let lookupClass = if callerType == "SELF_TYPE" then currentClass env else callerType
@@ -292,15 +346,14 @@ typecheckExpr (MethodCall pos caller methodName args) = do
     case findMethod (classEnv env) (methodEnv env) lookupClass methodName of
         Nothing -> do
             reportErrors $ "Linha " ++ ": chamada a um método indefinido " ++ methodName ++ " no tipo " ++ lookupClass
-            return "Object"
+            return (MethodCall(pos,"Object") typedCaller methodName typedArgs)
 
         Just (MethodSig formalTypes declaredReturnType) -> do
             if length args /= length formalTypes
                 then do
                     reportErrors $ "Linha " ++ show (line pos) ++ ": O método " ++ methodName ++ " esperava " ++ show (length formalTypes) ++ " argumentos, mas recebeu " ++ show (length args) 
-                    return "Object"
+                    return (MethodCall(pos,"Object") typedCaller methodName typedArgs)
                 else do
-                    argTypes <- mapM typecheckExpr args
 
                     zipWithM_(\actual formal -> do
                         isValid <- assertSubtype actual formal
@@ -309,35 +362,41 @@ typecheckExpr (MethodCall pos caller methodName args) = do
                             else return()
                             ) argTypes formalTypes
 
-                    if declaredReturnType == "SELF_TYPE"
-                    then return callerType
-                    else return declaredReturnType 
+                    let finalRetType = if declaredReturnType == "SELF_TYPE"
+                                      then callerType
+                                      else declaredReturnType 
+
+                    return (MethodCall (pos,finalRetType) typedCaller methodName typedArgs)
+                    
+                    
 
                 
 typecheckExpr (MethodCallAt pos caller staticType methodName args) = do
-    callerType <- typecheckExpr caller
+    typedCaller <- typecheckExpr caller
+    typedArgs <- mapM typecheckExpr args
+    let argTypes = map getExprType typedArgs
+    let callerType = getExprType typedCaller
 
     isValidCast <- assertSubtype callerType staticType
     if not isValidCast
         then do
             reportErrors $ "Linha " ++ show (line pos) ++ ": Tipo à esquerda do @ (" ++ callerType ++ ") deve conformar ao tipo à direita do @ (" ++ staticType ++ ")"
-            return "Object"
+            return (MethodCallAt(pos,"Object") typedCaller staticType methodName typedArgs)
         else do
             env <- ask
             
             case findMethod (classEnv env) (methodEnv env) staticType methodName of
                 Nothing -> do
                     reportErrors $ "Linha " ++ show (line pos) ++ ": O método " ++ methodName ++ " não foi definido na classe " ++ staticType
-                    return "Object"
+                    return (MethodCallAt(pos,"Object") typedCaller staticType methodName typedArgs)
 
                 Just (MethodSig formalTypes declaredReturnType) -> do
                     
                     if length formalTypes /= length args
                         then do
                             reportErrors $ "Linha " ++ show (line pos) ++ ": O método " ++ methodName ++ " esperava " ++ show (length formalTypes) ++ " mas recebeu " ++ show (length args)
-                            return "Object"
+                            return (MethodCallAt(pos,"Object") typedCaller staticType methodName typedArgs)
                         else do
-                            argTypes <- mapM typecheckExpr args
                             zipWithM_ (\actual formal -> do
                                 isValidArg <- assertSubtype actual formal
                                 if not isValidArg
@@ -345,75 +404,93 @@ typecheckExpr (MethodCallAt pos caller staticType methodName args) = do
                                     else return ()
                                         ) argTypes formalTypes
 
-                            if declaredReturnType == "SELF_TYPE"
-                                then return callerType
-                                else return declaredReturnType
-
-
-                    
-
-
+                            let finalRetType = if declaredReturnType == "SELF_TYPE"
+                                then callerType
+                                else declaredReturnType
+ 
+                            return (MethodCallAt (pos,finalRetType) typedCaller staticType methodName typedArgs)
+                           
 
 
     
 typecheckExpr (If pos cond branch_then branch_else) = do
-    condType <- typecheckExpr cond
+    typedCond <- typecheckExpr cond
+    let condType = getExprType typedCond
+
     if condType /= "Bool"
         then reportErrors $ "Linha " ++ show (line pos) ++ ": A condição do 'if' deve ser booleana, mas recebeu " ++ condType
         else return ()
 
-    thenType <- typecheckExpr branch_then
-    elseType <- typecheckExpr branch_else
+    typedThen <- typecheckExpr branch_then
+    typedElse <- typecheckExpr branch_else
 
-    calculateLowestAncestor thenType elseType
+    let thenType = getExprType typedThen
+    let elseType = getExprType typedElse
+
+    lcaType <- calculateLowestAncestor thenType elseType
+
+    return (If (pos,lcaType) typedCond typedThen typedElse)
                 
 
-typecheckExpr (Let _ bindings body) = do
-    let processBindings [] = typecheckExpr body
+typecheckExpr (Let pos bindings body) = do
+    let processBindings [] = do
+            typedBody <- typecheckExpr body
+            return (typedBody, getExprType typedBody,[])
         processBindings ((LetBinding bindPos varName varType inExpr) : rest) = do
-            case inExpr of
+            typedInit <- case inExpr of
                 Just expr -> do
-                    exprType <- typecheckExpr expr
+                    typedExpr <- typecheckExpr expr
+                    let exprType = getExprType typedExpr
                     isValid <- assertSubtype exprType varType
                     if not isValid
-                        then reportErrors $ "Linha " ++ show bindPos ++ ": o tipo da expressão " ++ exprType ++ "não é do tipo esperado, " ++ varType
+                        then reportErrors $ "Linha " ++ show bindPos ++ ": o tipo da expressão " ++ exprType ++ " não é do tipo esperado, " ++ varType
                         else return ()
 
-                Nothing -> return ()
-                
-            tempLocalVar varName varType (processBindings rest)
+                    return (Just typedExpr)
 
-    processBindings bindings
+                Nothing -> return Nothing
+
+            (typedBody, bodyType, typedBindings) <-
+                tempLocalVar varName varType (processBindings rest)
+            return (typedBody, bodyType, LetBinding (bindPos, varType) varName varType typedInit : typedBindings)
+
+    (typedBody, bodyType, typedBindings) <- processBindings bindings
+    return (Let (pos, bodyType) typedBindings typedBody)
 
 typecheckExpr (Block pos exprs) = do
     types <- mapM typecheckExpr exprs
-    return (last types)
+    let blockType = getExprType (last types)
+    return (Block (pos, blockType) types)
 
 typecheckExpr (Case pos testExpr branches) = do
-    _ <- typecheckExpr testExpr
+    typedTest <- typecheckExpr testExpr
     let declaredTypes = map(\(CaseStructure _ _ t _) -> t) branches
     if length (nub declaredTypes) /= length declaredTypes
         then reportErrors $ "Linha " ++ show (line pos) ++ ": Tipos duplicados em branches do case"
         else return ()
 
-    let typecheckBranch (CaseStructure _ varName varType body) = 
-            tempLocalVar varName varType (typecheckExpr body)
+    let typecheckBranch (CaseStructure branchPos varName varType body) = do
+            typedBody <- tempLocalVar varName varType (typecheckExpr body)
+            return (CaseStructure (branchPos, varType) varName varType typedBody)
 
-    branchTypes <- mapM typecheckBranch branches
+    typedBranches <- mapM typecheckBranch branches
 
-    let (firstType : restTypes) = branchTypes
-    foldM calculateLowestAncestor firstType restTypes
+    let branchTypes = map (\(CaseStructure _ _ _ b) -> getExprType b) typedBranches
+    lcaType <- foldM calculateLowestAncestor (head branchTypes) (tail branchTypes)
+
+    return (Case (pos, lcaType) typedTest typedBranches)
 
 
 typecheckExpr (While pos cond body) = do
-    condType <- typecheckExpr cond
+    typedCond <- typecheckExpr cond
+    typedBody <- typecheckExpr body
+    let condType = getExprType typedCond
+
     if condType /= "Bool"
         then reportErrors $ "Linha " ++ show (line pos) ++ ": a condição do while deveria ser um Bool, mas foi " ++ condType
         else return ()
 
-    _ <- typecheckExpr body
-
-    return "Object"
+    return (While(pos,"Object") typedCond typedBody)
 
   
 typecheckExpr (Add pos e1 e2) = checkMath pos "+" e1 e2
@@ -421,46 +498,63 @@ typecheckExpr (Sub pos e1 e2) = checkMath pos "-" e1 e2
 typecheckExpr (Mult pos e1 e2) = checkMath pos "*" e1 e2
 typecheckExpr (Div pos e1 e2) = checkMath pos "/" e1 e2
 
-typecheckExpr (Lt pos e1 e2) = checkComparison pos "<" e1 e2
-typecheckExpr (Le pos e1 e2) = checkComparison pos "<=" e1 e2
+typecheckExpr (Lt pos e1 e2) = checkComparison pos Lt e1 e2
+typecheckExpr (Le pos e1 e2) = checkComparison pos Le e1 e2
 
 typecheckExpr (Eq pos e1 e2) = do
-    t1 <- typecheckExpr e1
-    t2 <- typecheckExpr e2
+    typed1 <- typecheckExpr e1
+    typed2 <- typecheckExpr e2
+    let t1 = getExprType typed1
+    let t2 = getExprType typed2
 
     let isBasicType t = t `elem` ["Int", "String", "Bool"]
 
     if (isBasicType t1 || isBasicType t2) && (t1 /= t2)
         then do
             reportErrors $ "Linha " ++ show (line pos) ++ ": Não é possível comparar " ++ t1 ++ " com " ++ t2
-            return "Bool"
+            return (Eq(pos,"Bool") typed1 typed2)
 
-        else return "Bool"
+        else return (Eq(pos,"Bool") typed1 typed2)
 
 typecheckExpr (IsVoid pos expr) = do
-    _ <- typecheckExpr expr
-    return "Bool"
+    typedExpr <- typecheckExpr expr
+    return (IsVoid(pos,"Bool") typedExpr)
 
 typecheckExpr (New pos typeName) = do
-    return typeName
+    return (New (pos, typeName) typeName)
 
 typecheckExpr (Complement pos expr) = do
-    t <- typecheckExpr expr
+    typedExpr <- typecheckExpr expr
+    let t = getExprType typedExpr
+
     if t /= "Int"
         then do
             reportErrors $ "Linha " ++ show (line pos) ++ ": O operando de ~ deve ser um Int, mas foi um " ++ t
-            return "Int"
+            return (Complement(pos, "Int") typedExpr)
 
-        else return "Int"
+        else return (Complement(pos,"Int") typedExpr)
+
+typecheckExpr (Neg pos expr) = do
+    typedExpr <- typecheckExpr expr
+    let t = getExprType typedExpr
+
+    if t /= "Int"
+        then do
+            reportErrors $ "Linha " ++ show (line pos) ++ ": O operando da negação deve ser um Int, mas foi um " ++ t
+            return (Neg (pos, "Int") typedExpr)
+
+        else return (Neg (pos,"Int") typedExpr)
     
 
-typecheckFeature :: ClassEnv -> MethodEnv -> AttrEnv -> String -> Feature Posicao -> TypeCheck ()
+typecheckFeature :: ClassEnv -> MethodEnv -> AttrEnv -> String -> Feature Posicao -> TypeCheck (Feature TypeInfo)
 
 typecheckFeature cEnv mEnv aEnv className (Method pos methodName formals returnType body) = do
     let formalsList = map (\(Formal _ name t) -> (name, t)) formals
+        typedFormals = map (\(Formal fpos name t) -> Formal (fpos, t) name t) formals
 
-    local (\env -> env {objectEnv = Map.union (Map.fromList formalsList) (objectEnv env) }) $ do
-        bodyType <- typecheckExpr body
+    typedBody <- local (\env -> env {objectEnv = Map.union (Map.fromList formalsList) (objectEnv env) }) $ do
+        typedBody <- typecheckExpr body
+        let bodyType = getExprType typedBody
 
         let expectedType = if returnType == "SELF_TYPE" then className else returnType
         let actualType = if bodyType == "SELF_TYPE" then className else bodyType
@@ -469,21 +563,31 @@ typecheckFeature cEnv mEnv aEnv className (Method pos methodName formals returnT
             then reportErrors $ "Linha " ++ show (line pos) ++ ": Tipo de retorno do método " ++ methodName ++ " não conforma ao declarado (" ++ returnType ++ ")"
             else return ()
 
-typecheckFeature cEnv mEnv aEnv className (Attribute pos attrName attrType initExpr) = do
-    case initExpr of
+        return typedBody
+
+    return (Method (pos, returnType) methodName typedFormals returnType typedBody)
+
+typecheckFeature cEnv mEnv aEnv _className (Attribute pos attrName attrType initExpr) = do
+    typedInit <- case initExpr of
         Just expr -> do
-            initType <- typecheckExpr expr
+            typedExpr <- typecheckExpr expr
+            let initType = getExprType typedExpr
+
             isValid <- assertSubtype initType attrType
             if not isValid
                 then do
                     reportErrors $ "Linha " ++ show (line pos) ++ ": Tipo da inicialização do atributo " ++ attrName ++ " (" ++ initType ++ ")" ++ " não conforma a " ++ attrType
                 else return ()
 
-        Nothing -> return ()
-    
+            return (Just typedExpr)
+
+        Nothing -> return Nothing
+
+    return (Attribute (pos, attrType) attrName attrType typedInit)
 
 
-wrapPass2 :: [Class Posicao] -> ClassEnv -> MethodEnv -> AttrEnv -> [String] -> Either [String] ()
+
+wrapPass2 :: [Class Posicao] -> ClassEnv -> MethodEnv -> AttrEnv -> [String] -> Either [String] [Class TypeInfo]
 wrapPass2 ast cEnv mEnv aEnv pass1Errors =
     let initialEnv = Env {
         classEnv = cEnv,
@@ -491,26 +595,31 @@ wrapPass2 ast cEnv mEnv aEnv pass1Errors =
         objectEnv = Map.singleton "self" "SELF_TYPE",
         currentClass = "Object"
     }
-        typecheckClass (Class _ className _ features) = do
-            local (\env -> env {currentClass = className}) $ do
-      
-                let classAttrs = Map.findWithDefault Map.empty className aEnv
-                local (\env -> env {objectEnv = Map.union classAttrs (objectEnv env)}) $ do
-                    mapM_ (typecheckFeature cEnv mEnv aEnv className) features
-                   
-        typecheckAllClasses = mapM_ typecheckClass ast
+        typecheckClass (Class pos className parent features) = do
+            typedFeatures <- local (\env -> env {currentClass = className}) $
 
-        (_, finalErrors) = runState (runReaderT typecheckAllClasses initialEnv) pass1Errors
+                local (\env -> env {objectEnv = Map.union (Map.findWithDefault Map.empty className aEnv) (objectEnv env)}) $
+                    mapM (typecheckFeature cEnv mEnv aEnv className) features
 
-    in if null finalErrors 
-        then Right ()
+            return (Class (pos, className) className parent typedFeatures)
+
+        typecheckAllClasses = mapM typecheckClass ast
+
+        (typedAst, finalErrors) = runState (runReaderT typecheckAllClasses initialEnv) pass1Errors
+
+    in if null finalErrors
+        then Right typedAst
         else Left finalErrors
-        
-semanticAnalysis :: [Class Posicao] -> Either [String] ()
 
-semanticAnalysis ast =  
+type TypedProgram = ([Class TypeInfo], ClassEnv, MethodEnv, AttrEnv)
+
+semanticAnalysis :: [Class Posicao] -> Either [String] TypedProgram
+
+semanticAnalysis ast =
     let (pass1Errors,cEnv,mEnv,aEnv) =  wrapPass1 ast
-    in wrapPass2 ast cEnv mEnv aEnv pass1Errors
+    in case wrapPass2 ast cEnv mEnv aEnv pass1Errors of
+        Left errs -> Left errs
+        Right typedAst -> Right (typedAst, cEnv, mEnv, aEnv)
 
 
                 

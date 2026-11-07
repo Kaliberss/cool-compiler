@@ -1,8 +1,10 @@
 module Main where
 import System.Environment (getArgs)
+import qualified Data.Text.Lazy as TL
 import Lexer (lexer)
 import Parser (parseProgram)
 import Semantic (semanticAnalysis)
+import qualified Gen
 import AST(Program(..))
 import Text.Megaparsec (parse, eof)
 import Text.Show.Pretty (pPrint)
@@ -25,9 +27,11 @@ filePipeline filepath = do
                     Left semanticErrors -> do
                         putStrLn "Erros semânticos:"
                         mapM_ (\err -> putStrLn ("-" ++ err)) semanticErrors
-                    
-                    Right _ -> 
+
+                    Right (typedAst, cEnv, mEnv, aEnv) -> do
                         putStrLn "Análise semântica completa! Programa válido."
+                        let ll = TL.unpack (Gen.generateIR typedAst cEnv mEnv aEnv)
+                        writeFile (filepath ++ ".ll") ll
                    
 
 main :: IO()
