@@ -272,8 +272,8 @@ validateMainMethod mEnv =
                         then []
                         else ["Erro: o método main não deve ter parâmetros"]
 
-checkMath :: Posicao -> String -> Expr Posicao -> Expr Posicao -> TypeCheck (Expr TypeInfo)
-checkMath pos operator e1 e2 = do
+checkMath :: (TypeInfo -> Expr TypeInfo -> Expr TypeInfo -> Expr TypeInfo) -> Posicao -> String -> Expr Posicao -> Expr Posicao -> TypeCheck (Expr TypeInfo)
+checkMath mathNode pos operator e1 e2 = do
     typedE1 <- typecheckExpr e1
     typedE2 <- typecheckExpr e2
 
@@ -281,11 +281,11 @@ checkMath pos operator e1 e2 = do
     let t2 = getExprType typedE2
 
     if t1 /= "Int" || t2 /= "Int"
-        then do 
+        then do
             reportErrors $ "Linha " ++ show (line pos) ++ ": ambos operandos do " ++ operator ++ " devem ser do tipo Int, mas eram do tipo " ++ t1 ++ " e " ++ t2
-            return (Add (pos,"Int") typedE1 typedE2)
+            return (mathNode (pos,"Int") typedE1 typedE2)
 
-        else return (Add (pos,"Int") typedE1 typedE2)
+        else return (mathNode (pos,"Int") typedE1 typedE2)
 
 checkComparison :: Posicao -> (TypeInfo -> Expr TypeInfo -> Expr TypeInfo -> Expr TypeInfo) -> Expr Posicao -> Expr Posicao -> TypeCheck (Expr TypeInfo) 
 checkComparison pos constructor e1 e2 = do
@@ -493,10 +493,10 @@ typecheckExpr (While pos cond body) = do
     return (While(pos,"Object") typedCond typedBody)
 
   
-typecheckExpr (Add pos e1 e2) = checkMath pos "+" e1 e2
-typecheckExpr (Sub pos e1 e2) = checkMath pos "-" e1 e2
-typecheckExpr (Mult pos e1 e2) = checkMath pos "*" e1 e2
-typecheckExpr (Div pos e1 e2) = checkMath pos "/" e1 e2
+typecheckExpr (Add pos e1 e2) = checkMath Add pos "+" e1 e2
+typecheckExpr (Sub pos e1 e2) = checkMath Sub pos "-" e1 e2
+typecheckExpr (Mult pos e1 e2) = checkMath Mult pos "*" e1 e2
+typecheckExpr (Div pos e1 e2) = checkMath Div pos "/" e1 e2
 
 typecheckExpr (Lt pos e1 e2) = checkComparison pos Lt e1 e2
 typecheckExpr (Le pos e1 e2) = checkComparison pos Le e1 e2

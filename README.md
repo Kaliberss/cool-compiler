@@ -8,7 +8,7 @@ Esse projeto está sendo realizado como parte da disciplina de Compiladores na *
 * __Fase 1: Analisador Léxico__ ✔
 * __Fase 2: Analisador Sintático__ ✔
 * __Fase 3: Analisador Semântico__ ✔
-* __Fase 4: Geração de Código__ ✘
+* __Fase 4: Geração de Código__ ✔
 
 ## Dependências
 * GHC
@@ -17,7 +17,7 @@ Esse projeto está sendo realizado como parte da disciplina de Compiladores na *
 
 ## Utilização
 
-Para utilizar o compilador (por enquanto consistindo do analisador léxico), usando Nix:
+Para utilizar o compilador, usando Nix:
 ```bash
 git clone https://github.com/Kaliberss/cool-compiler.git
 cd cool-compiler

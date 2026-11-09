@@ -1,12 +1,10 @@
 .direnv/
 .envrc
-*.cl
+dist-newstyle/
+
 *.o
-cool-lexer
 *.hi
 *.ll
-<<<<<<< HEAD
-dist-newstyle*
-=======
-dist-newstyle/
->>>>>>> refs/remotes/origin/main
+
+# only scratch .cl files in the repo root; test sources under testes/ must be tracked
+/*.cl
