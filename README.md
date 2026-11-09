@@ -34,4 +34,29 @@ Dentro do devshell (ou com as dependências instaladas globalmente), para compil
 ```bash
 cabal build
 cabal run . local/do/arquivo.cl
-``
+```
+
+O compilador executa as quatro fases do projeto: se o programa passou pela análise semântica, emite um arquivo `arquivo.cl.ll` com **LLVM IR** gerado a partir da AST tipada. Para gerar um executável com o binário compilado, é necessário possuir o LLVM (o devshell do Nix já o fornece):
+
+```bash
+llvm-as --opaque-pointers arquivo.cl.ll
+clang arquivo.cl.bc -o programa
+./programa
+```
+
+## Testes
+
+O diretório `testes/` contém uma suíte de testes (`run_tests.sh`) com:
+
+* `errors/` — programas com erros sintáticos ou semânticos; cada um tem um arquivo `<nome>.errors` com a quantidade de erros esperada.
+* `valid/` — programas válidos; cada um tem um golden `<nome>.expected` com a saída correta (verificada manualmente conforme a semântica do manual do Aiken), além de um `<nome>.stdin` opcional.
+
+Para rodar a suíte (requer `cabal build` já concluído):
+
+```bash
+cd testes
+./run_tests.sh
+```
+
+Os testes válidos são avaliados em três níveis: **codegen** (o `.ll` é emitido), **assemble** (o binário compila com `llvm-as` + `clang`) e **output** (a saída do programa coincide com o golden).
+
