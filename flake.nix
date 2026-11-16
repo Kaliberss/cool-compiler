@@ -20,7 +20,9 @@
             llvmPackages_19.clang
         ];
 
-        LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [pkgs.zlib];
+            LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [pkgs.zlib];
+            hardeningDisable = [ "all" ];
+            NIX_CFLAGS_COMPILE = "-Wno-unused-command-line-argument";
       };
       packages.${system}.default = pkgs.haskellPackages.callCabal2nix "test" ./. {};
     };

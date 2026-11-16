@@ -253,7 +253,9 @@ findLowestAncestor classEnv currentClass t1 t2
             t2Path = createInheritancePath classEnv actualT2
 
             commonAncestors = [a | a <- t1Path, a `elem` t2Path]
-        in head commonAncestors
+        in case commonAncestors of
+               (a:_) -> a
+               []    -> error "isSubtype: no common ancestor"
 
 calculateLowestAncestor :: String -> String -> TypeCheck String
 calculateLowestAncestor t1 t2 = do
@@ -476,7 +478,9 @@ typecheckExpr (Case pos testExpr branches) = do
     typedBranches <- mapM typecheckBranch branches
 
     let branchTypes = map (\(CaseStructure _ _ _ b) -> getExprType b) typedBranches
-    lcaType <- foldM calculateLowestAncestor (head branchTypes) (tail branchTypes)
+    lcaType <- case branchTypes of
+        []      -> error "case expression has no branches"
+        (t:ts) -> foldM calculateLowestAncestor t ts
 
     return (Case (pos, lcaType) typedTest typedBranches)
 

@@ -43,10 +43,11 @@ import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Builder as B
 
 import Data.Char (ord)
-import Data.List (foldl', intercalate)
+import Data.List (foldl', intercalate, sortBy)
 import Data.Maybe (fromMaybe)
+import Data.Ord (comparing)
 
-import Control.Monad (forM, forM_, join)
+import Control.Monad (forM, forM_, join, unless)
 import Control.Monad.Reader (ReaderT, ask, asks, local, runReaderT)
 import Control.Monad.State (StateT, State, runState, get, gets, modify', put)
 
@@ -443,7 +444,7 @@ blockLines (x:xs) = line x <> line "\n" <> blockLines xs
 emitClassNamesAndProtos :: CodeGen ()
 emitClassNamesAndProtos = do
     env <- ask
-    let tags = Map.toAscList (classTags env)
+    let tags = sortBy (comparing snd) (Map.toList (classTags env))
     forM_ tags $ \(cls, tag) -> do
         sym <- internStr cls
         emitGlobal . line $
@@ -505,7 +506,7 @@ emitBuiltins = do
         , "entry:"
         , "  " ++ t1 ++ " = getelementptr inbounds i8, ptr %self, i64 0"
         , "  " ++ t2 ++ " = load i64, ptr " ++ t1
-        , "  " ++ t3 ++ " = getelementptr inbounds [" ++ show nclasses ++ " x ptr], ptr @.tag_names, i64 " ++ t2 ++ ", i32 0"
+        , "  " ++ t3 ++ " = getelementptr inbounds [" ++ show nclasses ++ " x ptr], ptr @.tag_names, i64 0, i64 " ++ t2
         , "  " ++ t4 ++ " = load ptr, ptr " ++ t3
         , "  " ++ t5 ++ " = getelementptr inbounds i8, ptr " ++ t4 ++ ", i64 32"
         , "  " ++ t6 ++ " = load ptr, ptr " ++ t5
@@ -524,7 +525,7 @@ emitBuiltins = do
         , "entry:"
         , "  " ++ n1 ++ " = getelementptr inbounds i8, ptr %self, i64 0"
         , "  " ++ n2 ++ " = load i64, ptr " ++ n1
-        , "  " ++ n3 ++ " = getelementptr inbounds [" ++ show nclasses ++ " x ptr], ptr @.tag_names, i64 " ++ n2 ++ ", i32 0"
+        , "  " ++ n3 ++ " = getelementptr inbounds [" ++ show nclasses ++ " x ptr], ptr @.tag_names, i64 0, i64 " ++ n2
         , "  " ++ n4 ++ " = load ptr, ptr " ++ n3
         , "  ret ptr " ++ n4
         , "}"
@@ -1047,11 +1048,45 @@ emitIntCmp pred l r = do
 
 -- | Equality with COOL semantics: value comparison for Int/Bool/String,
 -- pointer identity for other objects. The checker guarantees equal types.
+-- When either operand may be void (anything other than @self@ or a fresh
+-- @new@), comparison short-circuits to pointer identity — so void = void is
+-- true, void vs. any object is false, and no operand is ever dereferenced.
 emitEq :: Expr TypeInfo -> Expr TypeInfo -> CodeGen Value
 emitEq l r = do
     lv <- emitExpr l
     rv <- emitExpr r
-    cond <- case typeOf l of
+    if provablyNonNull l && provablyNonNull r
+        then boxBool =<< eqPrimitive (typeOf l) lv rv
+        else do
+            lz <- freshReg "voidchk.l"
+            rz <- freshReg "voidchk.r"
+            anyv <- freshReg "voidchk"
+            lvoid <- freshLabel "eq.void"
+            lok <- freshLabel "eq.ok"
+            ljoin <- freshLabel "eq.join"
+            emitBody $ blockLines
+                [ "  " ++ lz ++ " = icmp eq ptr " ++ valReg lv ++ ", null"
+                , "  " ++ rz ++ " = icmp eq ptr " ++ valReg rv ++ ", null"
+                , "  " ++ anyv ++ " = or i1 " ++ lz ++ ", " ++ rz
+                , "  br i1 " ++ anyv ++ ", label %" ++ lvoid ++ ", label %" ++ lok
+                ]
+            emitLabelBlock lvoid
+            cvoid <- freshReg "cmp"
+            emitBody $ blockLines
+                [ "  " ++ cvoid ++ " = icmp eq ptr " ++ valReg lv ++ ", " ++ valReg rv
+                , "  br label %" ++ ljoin
+                ]
+            emitLabelBlock lok
+            cval <- eqPrimitive (typeOf l) lv rv
+            blkOk <- getBlock
+            emitBody (line ("  br label %" ++ ljoin))
+            emitLabelBlock ljoin
+            res <- freshReg "eq.join"
+            emitBody (line ("  " ++ res ++ " = phi i1 [ " ++ cvoid ++ ", %" ++ lvoid
+                            ++ " ], [ " ++ cval ++ ", %" ++ blkOk ++ " ]"))
+            boxBool res
+  where
+    eqPrimitive ty lv rv = case ty of
         "Int" -> do
             a <- unboxInt lv
             b <- unboxInt rv
@@ -1075,8 +1110,6 @@ emitEq l r = do
             eq <- freshReg "cmp"
             emitBody (line ("  " ++ eq ++ " = icmp eq ptr " ++ valReg lv ++ ", " ++ valReg rv))
             pure eq
-    boxBool cond
-  where
     freshEq op a b = do
         c <- freshReg "cmp"
         emitBody (line ("  " ++ c ++ " = " ++ op ++ " " ++ a ++ ", " ++ b))
@@ -1126,6 +1159,33 @@ emitStaticCall c m recv args = do
     owner <- methodOwner c m
     emitCall (methodSym owner m) recv args
 
+-- | Expressions whose value can never be void: @self@ and fresh allocations.
+provablyNonNull :: Expr TypeInfo -> Bool
+provablyNonNull (ConstId _ "self") = True
+provablyNonNull (New _ _)          = True
+provablyNonNull _                  = False
+
+-- | Runtime guard: if @v@ may be the void (null) value, branch to an abort
+-- printing @msg@ and exiting with status 1. Emits nothing when the source
+-- expression is guaranteed non-null (@self@ or a fresh @new@).
+emitVoidAbortCheck :: Expr TypeInfo -> Value -> IDName -> CodeGen ()
+emitVoidAbortCheck srcExpr v msg = unless (provablyNonNull srcExpr) $ do
+    z <- freshReg "voidchk"
+    lab <- freshLabel "void.abort"
+    lok <- freshLabel "notvoid"
+    emitBody $ blockLines
+        [ "  " ++ z ++ " = icmp eq ptr " ++ valReg v ++ ", null"
+        , "  br i1 " ++ z ++ ", label %" ++ lab ++ ", label %" ++ lok
+        ]
+    fmt <- internStr msg
+    emitBody $ blockLines
+        [ lab ++ ":"
+        , "  call i32 (ptr, ...) @printf(ptr " ++ fmt ++ ")"
+        , "  call void @exit(i32 1)"
+        , "  unreachable"
+        ]
+    emitLabelBlock lok
+
 emitExpr :: Expr TypeInfo -> CodeGen Value
 emitExpr (Assign _ x e) = do
     v <- emitExpr e
@@ -1135,11 +1195,13 @@ emitExpr (Assign _ x e) = do
 emitExpr (MethodCall _ e m args) = do
     recv <- emitExpr e
     argv <- mapM emitExpr args
+    emitVoidAbortCheck e recv "Dispatch on void.\n"
     emitDispatch (typeOf e) m recv argv
 
 emitExpr (MethodCallAt _ e c m args) = do
     recv <- emitExpr e
     argv <- mapM emitExpr args
+    emitVoidAbortCheck e recv "Dispatch on void.\n"
     emitStaticCall c m recv argv
 
 emitExpr (If _ c t e) = do
@@ -1215,7 +1277,7 @@ emitExpr (New _ cls)
         emitBody $ blockLines
             [ byteGep p "%self" tagOff
             , "  " ++ t ++ " = load i64, ptr " ++ p
-            , "  " ++ pf ++ " = getelementptr inbounds [" ++ show nclasses ++ " x ptr], ptr @.new_tbl, i64 " ++ t ++ ", i32 0"
+            , "  " ++ pf ++ " = getelementptr inbounds [" ++ show nclasses ++ " x ptr], ptr @.new_tbl, i64 0, i64 " ++ t
             , "  " ++ f ++ " = load ptr, ptr " ++ pf
             ]
         emitCall0 f []
@@ -1317,6 +1379,7 @@ emitCase :: Expr TypeInfo -> [CaseStructure TypeInfo] -> CodeGen Value
 emitCase scrutE branches = do
     env <- ask
     scr <- emitExpr scrutE
+    emitVoidAbortCheck scrutE scr "Case on void.\n"
     lj <- freshLabel "case.join"
     ldz <- freshLabel "case.abort"
     tests <- mapM (const (freshLabel "case.test")) branches
@@ -1325,10 +1388,13 @@ emitCase scrutE branches = do
         classTagOf' t = fromMaybe (error ("no tag for " ++ t)) (Map.lookup t (classTags env))
     p <- freshReg "tag.p"
     tg <- freshReg "tag"
+    firstTest <- case tests of
+        (t:_) -> pure t
+        []    -> error "emitCase: no tests"
     emitBody $ blockLines
         [ byteGep p (valReg scr) tagOff
         , "  " ++ tg ++ " = load i64, ptr " ++ p
-        , "  br label %" ++ head tests
+        , "  br label %" ++ firstTest
         ]
     forM_ (zip4 tests (drop 1 tests ++ [ldz]) bodies tags) $
         \(testL, nextL, bodyL, tag) -> do

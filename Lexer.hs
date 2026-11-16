@@ -89,7 +89,9 @@ classifyKeywordOrID s =
         "then"      -> TokenThen
         "of"        -> TokenOf
         "not"       -> TokenNot
-        _           -> if isUpper (head s) then TokenTypeID s else TokenID s
+        _           -> case s of
+            (c:_) | isUpper c -> TokenTypeID s
+            _                 -> TokenID s
 
 consumirString :: String -> Posicao -> String -> Either LexErro (String, String, Posicao)
 consumirString [] pos _ = Left (LexErro "String contém EOF" pos)
